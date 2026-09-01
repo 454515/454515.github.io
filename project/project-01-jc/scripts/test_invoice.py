@@ -108,6 +108,62 @@ def main() -> int:
         make_word("开票日期：2026年08月12日", 100, 300),
     ], {**EXPECTED, "date": "2026-08-12"}, "date normalization")
 
+    # 5b. OCR typo in a label (票据代码 -> 系据代码) -> still extracted via fuzzy
+    #     match; a renamed-but-same label (付款人) works too.
+    _check(proc, [
+        make_word("交款人：唐洪发", 100, 100),
+        make_word("系据代码：32060226", 100, 150),
+        make_word("票据号码：0000243741", 100, 200),
+        make_word("(小写)4,180.76", 100, 250),
+        make_word("开票日期：2026-08-12", 100, 300),
+    ], EXPECTED, "fuzzy label (票据代码 -> 系据代码)")
+    _check(proc, [
+        make_word("付款人：唐洪发", 100, 100),
+        make_word("票据代码：32060226", 100, 150),
+        make_word("票据号码：0000243741", 100, 200),
+        make_word("(小写)4,180.76", 100, 250),
+        make_word("开票日期：2026-08-12", 100, 300),
+    ], EXPECTED, "synonym label (交款人 -> 付款人)")
+
+    # 5c. 票据号码 must never be taken as 票据代码 (they share 3 of 4 chars;
+    #     fuzzy match is disambiguated across fields).
+    r = proc.process(OcrResult(words=[
+        make_word("交款人：唐洪发", 100, 100),
+        make_word("票据号码：0000243741", 100, 200),
+        make_word("(小写)4,180.76", 100, 250),
+        make_word("开票日期：2026-08-12", 100, 300),
+    ]))
+    assert r.fields.get("invoice_code") is None, r.fields
+    assert r.fields["invoice_no"] == "0000243741", r.fields
+    assert r.missing == ["invoice_code"], r.missing
+    print("[ok] 票据号码 not misread as 票据代码 (disambiguation)")
+
+    # 5d. Regression: real sample 1.jpg — 交款人 block split so the first
+    #     exact hit (交款人统一社会信用代码：…) has an unusable value and must
+    #     NOT short-circuit geometry; the later 交款人：黄以高 holds the name.
+    _check(proc, [
+        make_word("交款人统一社会信用代码：**************0510", 100, 100),
+        make_word("交款人：黄以高", 100, 140),
+        make_word("票据代码：32060126", 100, 180),
+        make_word("票据号码：0934931684", 100, 220),
+        make_word("(小写)3,403.98", 100, 260),
+        make_word("开票日期：2026-07-17", 100, 300),
+    ], {"name": "黄以高", "invoice_code": "32060126", "invoice_no": "0934931684",
+        "amount": "3,403.98", "date": "2026-07-17"},
+      "split 交款人 label (unusable first hit)")
+    # 5e. Regression: real sample 2.jpg — 票据号码 label and value OCR'd as
+    #     separate blocks, value starts with a stray colon (:0154893708); the
+    #     geometry fallback must accept a leading colon.
+    _check(proc, [
+        make_word("交款人：黄以高", 100, 100),
+        make_word("系据代码：32060226", 100, 160),
+        make_word("票据号码：", 100, 220), make_word(":0154893708", 260, 225),
+        make_word("(小写)38,770.18", 100, 280),
+        make_word("开票日期：2026-08-06", 100, 340),
+    ], {"name": "黄以高", "invoice_code": "32060226", "invoice_no": "0154893708",
+        "amount": "38,770.18", "date": "2026-08-06"},
+      "split 票据号码 value with leading colon")
+
     # 6. preprocess_document: full-page layout untouched (no warp/crop), long
     #    side capped at PREPROCESS_DOC_MAX_SIDE (downscale-only).
     if SAMPLE.exists():
